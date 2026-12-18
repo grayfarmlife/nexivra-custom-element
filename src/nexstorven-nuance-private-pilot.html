@@ -9,7 +9,7 @@ import {Room,RoomEvent,LocalAudioTrack,Track} from 'https://esm.sh/livekit-clien
 const ORIGIN='https://www.nexivratech.com',source='NEXSTORVEN_NUANCE_PILOT',channel=new URLSearchParams(location.hash.slice(1)).get('channel');
 const status=document.querySelector('#status'),result=document.querySelector('#result'),video=document.querySelector('#video'),audio=document.querySelector('#audio');
 const synthetic=document.querySelector('#synthetic'),microphone=document.querySelector('#microphone'),stop=document.querySelector('#stop'),consent=document.querySelector('#consent');
-let room,session,abort,timer,audioContext,busy=false,stopping=false,ready=false,firstResponse=false,parts=[],started=false,lastTyped=0;
+let room,session,abort,timer,audioContext,busy=false,stopping=false,ready=false,parts=[],started=false,lastTyped=0,heardOutput=false;
 const pending=new Map(),timings=[];
 function sendParent(type,payload={}){parent.postMessage({source,channel,type,...payload},ORIGIN);}
 function rpc(type,payload={}){const requestId=crypto.randomUUID();return new Promise((resolve,reject)=>{const t=setTimeout(()=>{pending.delete(requestId);reject(Error('Nexstorven request timed out'));},25000);pending.set(requestId,{resolve,reject,t});sendParent(type,{requestId,...payload});});}
@@ -17,7 +17,7 @@ window.addEventListener('message',e=>{if(e.origin!==ORIGIN||e.source!==parent||e
 function update(text){status.textContent=text;}
 function event(e){
  if(e.type==='session.started'&&!started){started=true;update('Connected. Preparing the first synthetic reply…');void typed('A guest says their room was not ready at check-in. What should I say first?');}
- if(e.type==='session.output_transcript.delta')result.textContent+=String(e.delta||'');
+ if(e.type==='session.output_transcript.delta'){result.textContent+=String(e.delta||'');update('Mira is replying. Listen, then answer with a sample English phrase.');}
  if(e.type==='session.ended'||e.type==='session.closed')void finish('Provider ended the test');
 }
 async function publish(e){await room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify(e)),{reliable:true,topic:'nuance_live'});}
@@ -27,7 +27,7 @@ async function finish(reason='Test ended'){
  try{await room?.disconnect();}catch{}try{await audioContext?.close();}catch{}
  const id=session?.conversationId;let endConfirmed=!id;
  if(id){try{await rpc('end',{conversationId:id});endConfirmed=true;}catch{}}
- video.srcObject=null;audio.srcObject=null;session=null;busy=false;stop.disabled=true;update(reason+'. Microphone and local media stopped.'+(endConfirmed?'':' Server end confirmation pending; the provider enforces the two-minute limit.'));result.textContent+='\nTiming samples (typed request to first received audio frame, not measured speaker playback): '+JSON.stringify(timings);sendParent('finished',{samples:timings.length});
+ video.srcObject=null;audio.srcObject=null;session=null;busy=false;stop.disabled=true;update(reason+'. Microphone and local media stopped.'+(endConfirmed?'':' Server end confirmation pending; the provider enforces the two-minute limit.'));result.textContent+='\nOutput audio stream received: '+heardOutput+'. Response timing still requires the live microphone check.';sendParent('finished',{audioDetected:heardOutput});
 }
 async function start(useMicrophone){
  if(busy||!ready||!consent.checked){update('Check the private-test consent box first.');return;}busy=true;stopping=false;synthetic.disabled=microphone.disabled=true;stop.disabled=false;update('Authorizing a bounded private conversation…');
@@ -47,7 +47,7 @@ async function start(useMicrophone){
   });
   room.on(RoomEvent.TrackSubscribed,(track)=>{if(track.kind==='video')track.attach(video);if(track.kind==='audio'){
     track.attach(audio);void audio.play().catch(()=>update('Click the audio control to allow sound.'));audio.controls=true;
-    if(track.mediaStreamTrack&&window.MediaStreamTrackProcessor){const reader=new MediaStreamTrackProcessor({track:track.mediaStreamTrack}).readable.getReader();void(async()=>{try{while(!stopping){const {value,done}=await reader.read();if(done)break;if(lastTyped){timings.push(Math.round(performance.now()-lastTyped));lastTyped=0;}value.close();}}catch{}finally{reader.releaseLock();}})();}
+    heardOutput=true;
    }});
   let after=0,joined=false;
   while(!stopping){
