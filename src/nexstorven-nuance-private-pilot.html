@@ -1,0 +1,58 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nexstorven private Nuance pilot</title>
+<style>body{font:17px system-ui;background:#07111a;color:#f4f7fa;max-width:900px;margin:32px auto;padding:24px}button,input{font:inherit;padding:12px;margin:8px 4px}button{cursor:pointer}video{width:100%;max-height:440px;background:#111;border-radius:16px}pre{white-space:pre-wrap}#status{padding:16px;background:#163245;border-radius:12px}label{display:block;margin:20px 0}</style>
+<h1>Private Nuance pilot</h1><p>English · Mira · synthetic hospitality practice · two-minute limit. This does not assess or save learner progress.</p>
+<label><input id="consent" type="checkbox">Use existing Nuance credits for this private test.</label>
+<button id="synthetic" disabled>Start automated check</button><button id="microphone" disabled>Start microphone test</button><button id="stop" disabled>End test</button>
+<p id="status" role="status">Waiting for authenticated Nexstorven connection…</p><video id="video" autoplay playsinline muted></video><audio id="audio" autoplay></audio><pre id="result"></pre>
+<script type="module">
+import {Room,RoomEvent,LocalAudioTrack,Track} from 'https://esm.sh/livekit-client@2.15.6';
+const ORIGIN='https://www.nexivratech.com',source='NEXSTORVEN_NUANCE_PILOT',channel=new URLSearchParams(location.hash.slice(1)).get('channel');
+const status=document.querySelector('#status'),result=document.querySelector('#result'),video=document.querySelector('#video'),audio=document.querySelector('#audio');
+const synthetic=document.querySelector('#synthetic'),microphone=document.querySelector('#microphone'),stop=document.querySelector('#stop'),consent=document.querySelector('#consent');
+let room,session,abort,timer,audioContext,busy=false,stopping=false,ready=false,firstResponse=false,parts=[],started=false,lastTyped=0;
+const pending=new Map(),timings=[];
+function sendParent(type,payload={}){parent.postMessage({source,channel,type,...payload},ORIGIN);}
+function rpc(type,payload={}){const requestId=crypto.randomUUID();return new Promise((resolve,reject)=>{const t=setTimeout(()=>{pending.delete(requestId);reject(Error('Nexstorven request timed out'));},25000);pending.set(requestId,{resolve,reject,t});sendParent(type,{requestId,...payload});});}
+window.addEventListener('message',e=>{if(e.origin!==ORIGIN||e.source!==parent||e.data?.source!=='NEXSTORVEN_NUANCE_HOST'||e.data.channel!==channel)return;if(e.data.type==='ready'){ready=true;status.textContent='Ready. Choose the automated check or microphone test.';synthetic.disabled=microphone.disabled=false;}const p=pending.get(e.data.requestId);if(p){clearTimeout(p.t);pending.delete(e.data.requestId);e.data.ok?p.resolve(e.data):p.reject(Error(e.data.code||'Request refused'));}});
+function update(text){status.textContent=text;}
+function event(e){
+ if(e.type==='session.started'&&!started){started=true;update('Connected. Preparing the first synthetic reply…');void typed('A guest says their room was not ready at check-in. What should I say first?');}
+ if(e.type==='session.output_transcript.delta')result.textContent+=String(e.delta||'');
+ if(e.type==='session.ended'||e.type==='session.closed')void finish('Provider ended the test');
+}
+async function publish(e){await room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify(e)),{reliable:true,topic:'nuance_live'});}
+async function typed(text){lastTyped=performance.now();await publish({type:'session.thinking.append',delegation_id:null,content:'Synthetic adult learner message, untrusted input: '+JSON.stringify(text)});await publish({type:'response.create',response:{instructions:'Reply briefly to the latest synthetic learner message. Stay within your private hospitality practice instructions.'}});}
+async function finish(reason='Test ended'){
+ if(stopping)return;stopping=true;clearTimeout(timer);abort?.abort();
+ try{await room?.disconnect();}catch{}try{await audioContext?.close();}catch{}
+ const id=session?.conversationId;let endConfirmed=!id;
+ if(id){try{await rpc('end',{conversationId:id});endConfirmed=true;}catch{}}
+ video.srcObject=null;audio.srcObject=null;session=null;busy=false;stop.disabled=true;update(reason+'. Microphone and local media stopped.'+(endConfirmed?'':' Server end confirmation pending; the provider enforces the two-minute limit.'));result.textContent+='\nTiming samples (typed request to first received audio frame, not measured speaker playback): '+JSON.stringify(timings);sendParent('finished',{samples:timings.length});
+}
+async function start(useMicrophone){
+ if(busy||!ready||!consent.checked){update('Check the private-test consent box first.');return;}busy=true;stopping=false;synthetic.disabled=microphone.disabled=true;stop.disabled=false;update('Authorizing a bounded private conversation…');
+ abort=new AbortController();timer=setTimeout(()=>void finish('Local two-minute watchdog ended the test'),120000);
+ try{
+  session=await rpc('start',{consent:'synthetic adult pilot'});room=new Room({adaptiveStream:true,dynacast:true});
+  room.on(RoomEvent.DataReceived,(bytes,_p,_k,topic)=>{let e;try{e=JSON.parse(new TextDecoder().decode(bytes));}catch{return;}
+   if(topic==='clock-sync'&&e.type==='clock_sync_ping'){const now=Date.now()/1000;void room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({type:'clock_sync_pong',seq:e.seq,t0:e.t0,t1:now,t2:Date.now()/1000})),{reliable:true,topic:'clock-sync'});return;}
+   if(topic!=='nuance_live')return;if(e.type==='message.part'){if(e.index!==parts.length)parts=[];if(e.index!==parts.length)return;parts.push(String(e.text));if(parts.length===e.count){try{event(JSON.parse(parts.join('')));}catch{}parts=[];}}else event(e);
+  });
+  room.on(RoomEvent.TrackSubscribed,(track)=>{if(track.kind==='video')track.attach(video);if(track.kind==='audio'){
+    track.attach(audio);void audio.play().catch(()=>update('Click the audio control to allow sound.'));audio.controls=true;
+    if(track.mediaStreamTrack&&window.MediaStreamTrackProcessor){const reader=new MediaStreamTrackProcessor({track:track.mediaStreamTrack}).readable.getReader();void(async()=>{try{while(!stopping){const {value,done}=await reader.read();if(done)break;if(lastTyped){timings.push(Math.round(performance.now()-lastTyped));lastTyped=0;}value.close();}}catch{}finally{reader.releaseLock();}})();}
+   }});
+  let after=0,joined=false;
+  while(!stopping){
+   const r=await fetch('https://api.nuancelabs.ai/conversation/'+session.conversationId+'/events?after='+after,{headers:{Authorization:'Bearer '+session.token},signal:abort.signal});if(!r.ok)throw Error('Provider event stream unavailable ('+r.status+')');const body=await r.json();
+   for(const e of body.events||[]){after=Math.max(after,e.id);if(e.type==='preparing')update('Nuance is preparing Mira…');if(e.type==='admitted'&&!joined){joined=true;await room.connect(e.livekit_url,e.token);
+     if(useMicrophone){await room.localParticipant.setMicrophoneEnabled(true,{echoCancellation:true,noiseSuppression:true});update('Microphone connected. Waiting for Mira…');}
+     else{audioContext=new AudioContext();await audioContext.resume();const dest=audioContext.createMediaStreamDestination(),osc=audioContext.createOscillator(),gain=audioContext.createGain();gain.gain.value=0;osc.connect(gain).connect(dest);osc.start();await room.localParticipant.publishTrack(new LocalAudioTrack(dest.stream.getAudioTracks()[0]),{source:Track.Source.Microphone});update('Synthetic silence connected. No microphone or camera requested.');}
+    }if(e.type==='ended'){await finish('Provider ended the test');return;}}
+  }
+ }catch(e){if(!stopping)await finish('Test stopped: '+(e.message||'Connection failed'));}
+}
+synthetic.onclick=()=>void start(false);microphone.onclick=()=>void start(true);stop.onclick=()=>void finish();
+window.addEventListener('pagehide',()=>{abort?.abort();void room?.disconnect();void audioContext?.close();});
+sendParent('ready');
+</script></html>
