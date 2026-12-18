@@ -33,7 +33,14 @@ async function start(useMicrophone){
  if(busy||!ready||!consent.checked){update('Check the private-test consent box first.');return;}busy=true;stopping=false;synthetic.disabled=microphone.disabled=true;stop.disabled=false;update('Authorizing a bounded private conversation…');
  abort=new AbortController();timer=setTimeout(()=>void finish('Local two-minute watchdog ended the test'),120000);
  try{
-  session=await rpc('start',{consent:'synthetic adult pilot'});room=new Room({adaptiveStream:true,dynacast:true});
+  session=await rpc('start',{consent:'synthetic adult pilot'});
+  const created=await fetch('https://api.nuancelabs.ai/conversation',{method:'POST',headers:{Authorization:'Bearer '+session.token,'Content-Type':'application/json'},body:JSON.stringify({max_session_seconds:120,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone}),signal:abort.signal});
+  const creation=await created.json();
+  if(!created.ok){const code=creation.code||creation.error?.code;throw Error('Nuance browser start '+created.status+(typeof code==='string'&&/^[a-z_]{1,64}$/.test(code)?' '+code:''));}
+  if(typeof creation.id!=='string'||!/^[-a-f0-9]{36}$/i.test(creation.id))throw Error('Invalid conversation response');
+  session.conversationId=creation.id;
+  await rpc('bind',{reservationId:session.reservationId,conversationId:session.conversationId});
+  room=new Room({adaptiveStream:true,dynacast:true});
   room.on(RoomEvent.DataReceived,(bytes,_p,_k,topic)=>{let e;try{e=JSON.parse(new TextDecoder().decode(bytes));}catch{return;}
    if(topic==='clock-sync'&&e.type==='clock_sync_ping'){const now=Date.now()/1000;void room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({type:'clock_sync_pong',seq:e.seq,t0:e.t0,t1:now,t2:Date.now()/1000})),{reliable:true,topic:'clock-sync'});return;}
    if(topic!=='nuance_live')return;if(e.type==='message.part'){if(e.index!==parts.length)parts=[];if(e.index!==parts.length)return;parts.push(String(e.text));if(parts.length===e.count){try{event(JSON.parse(parts.join('')));}catch{}parts=[];}}else event(e);
