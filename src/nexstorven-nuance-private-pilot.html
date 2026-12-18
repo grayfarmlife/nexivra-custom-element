@@ -7,13 +7,27 @@
 <script type="module">
 import {Room,RoomEvent,LocalAudioTrack,Track} from 'https://esm.sh/livekit-client@2.15.6';
 const ORIGIN='https://www.nexivratech.com',source='NEXSTORVEN_NUANCE_PILOT',channel=new URLSearchParams(location.hash.slice(1)).get('channel');
+const isPopup=new URLSearchParams(location.search).get('popout')==='1',host=isPopup?window.opener:parent,hostOrigin=isPopup?location.origin:ORIGIN;
 const status=document.querySelector('#status'),result=document.querySelector('#result'),video=document.querySelector('#video'),audio=document.querySelector('#audio');
 const synthetic=document.querySelector('#synthetic'),microphone=document.querySelector('#microphone'),stop=document.querySelector('#stop'),consent=document.querySelector('#consent');
 let room,session,abort,timer,audioContext,busy=false,stopping=false,ready=false,parts=[],started=false,lastTyped=0,heardOutput=false,lastSpeechEnd=0,learnerWasSpeaking=false,avatarWasSpeaking=false;
 const pending=new Map(),timings=[];
-function sendParent(type,payload={}){parent.postMessage({source,channel,type,...payload},ORIGIN);}
+let popup;
+if(isPopup){synthetic.hidden=true;consent.checked=true;document.querySelector('h1').textContent='Private microphone check';}
+function sendParent(type,payload={}){host?.postMessage({source,channel,type,...payload},hostOrigin);}
 function rpc(type,payload={}){const requestId=crypto.randomUUID();return new Promise((resolve,reject)=>{const t=setTimeout(()=>{pending.delete(requestId);reject(Error('Nexstorven request timed out'));},25000);pending.set(requestId,{resolve,reject,t});sendParent(type,{requestId,...payload});});}
-window.addEventListener('message',e=>{if(e.origin!==ORIGIN||e.source!==parent||e.data?.source!=='NEXSTORVEN_NUANCE_HOST'||e.data.channel!==channel)return;if(e.data.type==='ready'){ready=true;status.textContent='Ready. Choose the automated check or microphone test.';synthetic.disabled=microphone.disabled=false;}const p=pending.get(e.data.requestId);if(p){clearTimeout(p.t);pending.delete(e.data.requestId);e.data.ok?p.resolve(e.data):p.reject(Error(e.data.code||'Request refused'));}});
+window.addEventListener('message',e=>{
+ if(!isPopup&&popup&&e.source===popup&&e.origin===location.origin&&e.data?.source===source&&e.data.channel===channel){
+  const m=e.data;
+  if(m.type==='ready'){if(ready)popup.postMessage({source:'NEXSTORVEN_NUANCE_HOST',channel,type:'ready'},location.origin);return;}
+  if(m.type==='finished'){update('Microphone check ended. Local media stopped.');return;}
+  if(!['start','bind','end'].includes(m.type)||typeof m.requestId!=='string')return;
+  void rpc(m.type,m.type==='start'?{consent:m.consent}:m.type==='bind'?{reservationId:m.reservationId,conversationId:m.conversationId}:{conversationId:m.conversationId}).then(r=>popup?.postMessage({...r,source:'NEXSTORVEN_NUANCE_HOST',channel,requestId:m.requestId},location.origin)).catch(e=>popup?.postMessage({source:'NEXSTORVEN_NUANCE_HOST',channel,requestId:m.requestId,ok:false,code:e.message},location.origin));return;
+ }
+ if(e.origin!==hostOrigin||e.source!==host||e.data?.source!=='NEXSTORVEN_NUANCE_HOST'||e.data.channel!==channel)return;
+ if(e.data.type==='ready'){ready=true;status.textContent=isPopup?'Ready. Click Start microphone test, then allow microphone access.':'Ready. Choose the automated check or microphone test.';synthetic.disabled=microphone.disabled=false;}
+ const p=pending.get(e.data.requestId);if(p){clearTimeout(p.t);pending.delete(e.data.requestId);e.data.ok?p.resolve(e.data):p.reject(Error(e.data.code||'Request refused'));}
+});
 function update(text){status.textContent=text;}
 function event(e){
  if(e.type==='session.started'&&!started){started=true;update('Connected. Preparing the first synthetic reply…');void typed('A guest says their room was not ready at check-in. What should I say first?');}
@@ -67,7 +81,14 @@ async function start(useMicrophone){
   }
  }catch(e){if(!stopping)await finish('Test stopped: '+(e.message||'Connection failed'));}
 }
-synthetic.onclick=()=>void start(false);microphone.onclick=()=>void start(true);stop.onclick=()=>void finish();
-window.addEventListener('pagehide',()=>{abort?.abort();void room?.disconnect();void audioContext?.close();});
+synthetic.onclick=()=>void start(false);microphone.onclick=()=>{
+ if(isPopup){void start(true);return;}
+ if(!consent.checked){update('Check the private-test consent box first.');return;}
+ const url=new URL(location.href);url.searchParams.set('popout','1');
+ popup=window.open(url.href,'nexstorven-nuance-microphone','popup,width=960,height=900');
+ if(!popup){update('Allow the microphone test window to open, then try again.');return;}
+ synthetic.disabled=microphone.disabled=true;update('In the microphone window, click Start microphone test. Keep this Nexstorven page open.');
+};stop.onclick=()=>void finish();
+window.addEventListener('pagehide',()=>{abort?.abort();void room?.disconnect();void audioContext?.close();try{popup?.close();}catch{}});
 sendParent('ready');
 </script></html>
