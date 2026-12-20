@@ -36,7 +36,7 @@ window.addEventListener('message',e=>{
   void rpc(m.type,m.type==='start'?{consent:m.consent}:m.type==='bind'?{reservationId:m.reservationId,conversationId:m.conversationId}:m.type==='brain'?{reservationId:m.reservationId,conversationId:m.conversationId,text:m.text,action:m.action}:{conversationId:m.conversationId}).then(r=>popup?.postMessage({...r,source:'NEXSTORVEN_NUANCE_HOST',channel,requestId:m.requestId},location.origin)).catch(e=>popup?.postMessage({source:'NEXSTORVEN_NUANCE_HOST',channel,requestId:m.requestId,ok:false,code:e.message},location.origin));return;
  }
  if(e.origin!==hostOrigin||e.source!==host||e.data?.source!=='NEXSTORVEN_NUANCE_HOST'||e.data.channel!==channel)return;
- if(e.data.type==='ready'){ready=true;status.textContent=isPopup?'Ready. Click Start microphone test, then allow microphone access.':'Ready. Choose the automated check or microphone test.';synthetic.disabled=microphone.disabled=false;}
+ if(e.data.type==='ready'){if(e.data.reviewPending){ready=false;synthetic.disabled=microphone.disabled=true;update('Awaiting Nuance review. The support request has been sent; voice tests are paused.');return;}ready=true;status.textContent=isPopup?'Ready. Click Start microphone test, then allow microphone access.':'Ready. Choose the automated check or microphone test.';synthetic.disabled=microphone.disabled=false;}
  const p=pending.get(e.data.requestId);if(p){clearTimeout(p.t);pending.delete(e.data.requestId);e.data.ok?p.resolve(e.data):p.reject(Error(e.data.code||'Request refused'));}
 });
 function update(text){status.textContent=text;}
